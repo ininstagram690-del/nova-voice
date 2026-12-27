@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nova Voice Assistant</title>
+    <style>
+        :root {
+            --bg-color: #000000;
+            --text-color: #ffffff;
+            --accent-color: #ffcc00;
+            --secondary-bg: #111111;
+        }
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: monospace;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 16px;
+            box-sizing: border-box;
+        }
+        #orb {
+            width: 100px;
+            height: 100px;
+            border-radius: 50%;
+            background: radial-gradient(circle, #fff, var(--accent-color));
+            box-shadow: 0 0 20px var(--accent-color);
+            margin-bottom: 1.5rem;
+            transition: transform 0.3s ease;
+        }
+        .listening {
+            transform: scale(1.25);
+            box-shadow: 0 0 40px var(--accent-color) !important;
+            animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.2); }
+            100% { transform: scale(1); }
+        }
+        button {
+            background: transparent;
+            color: var(--accent-color);
+            border: 1px solid var(--accent-color);
+            padding: 10px 16px;
+            cursor: pointer;
+            font-family: monospace;
+            margin: 4px;
+        }
+        button:hover {
+            background: var(--accent-color);
+            color: #000;
+        }
+        .row {
+            display: flex;
+            gap: 8px;
+            width: 100%;
+            max-width: 420px;
+            margin-top: 1rem;
+        }
+        input {
+            flex: 1;
+            background: var(--secondary-bg);
+            color: var(--text-color);
+            border: 1px solid #444;
+            padding: 10px;
+            font-family: monospace;
+        }
+        #status, #response {
+            max-width: 420px;
+            text-align: center;
+            margin-top: 0.9rem;
+            word-break: break-word;
+        }
+    </style>
+</head>
+<body>
+    <div id="orb"></div>
+    <div>
+        <button id="start-btn">Start Listening</button>
+        <button id="settings-btn">Settings</button>
+    </div>
+    <div class="row">
+        <input id="text-input" type="text" placeholder="Type here if mic errors..." />
+        <button id="send-btn">Send</button>
+    </div>
+    <div id="status">Tap to speak</div>
+    <div id="response"></div>
+
+    <script>
+        const orb = document.getElementById('orb');
+        const startBtn = document.getElementById('start-btn');
+        const textInput = document.getElementById('text-input');
+        const sendBtn = document.getElementById('send-btn');
+        const statusEl = document.getElementById('status');
+        const responseEl = document.getElementById('response');
+
+        let apiKey = localStorage.getItem('nova_api_key') || '';
+        let isListening = false;
+
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const recognition = SpeechRecognition ? new SpeechRecognition() : null;
+
+        if (recognition) {
+            recognition.continuous = false;
+            recognition.interimResults = false;
+
+            recognition.onstart = () => {
+                isListening = true;
+                statusEl.textContent = 'Listening...';
+                orb.classList.add('listening');
+            };
+
+            recognition.onresult = async (event) => {
+                const transcript = event.results[0][0].transcript;
+                statusEl.textContent = `You: "${transcript}"`;
+                await processInput(transcript);
+            };
+
+            recognition.onerror = (event) => {
+                statusEl.textContent = `Mic error: ${event.error}`;
+                if (location.protocol === 'content:' || location.protocol === 'file:') {
+                    responseEl.textContent = 'Android often blocks speech recognition on local content:// files. Try hosting over http/https or use the text box.';
+                }
+            };
+
+            recognition.onend = () => {
+                isListening = false;
+                if (!statusEl.textContent.startsWith('Mic error:')) {
+                    statusEl.textContent = 'Tap to speak';
+                }
+                orb.classList.remove('listening');
+            };
+        }
+
+        startBtn.addEventListener('click', () => {
+            if (!recognition) {
+                statusEl.textContent = 'Speech recognition not supported here.';
+                return;
+            }
+            if (isListening) recognition.stop();
+            else recognition.start();
+        });
+
+        sendBtn.addEventListener('click', () => {
+            const val = textInput.value.trim();
+            if (!val) return;
+            statusEl.textContent = `You: "${val}"`;
+            textInput.value = '';
+            processInput(val);
+        });
+
+        textInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') sendBtn.click();
+        });
+
+        document.getElementById('settings-btn').addEventListener('click', () => {
+            const key = prompt('Enter Gemini API Key (leave blank for offline mode):', apiKey);
+            if (key !== null) {
+                apiKey = key.trim();
+                localStorage.setItem('nova_api_key', apiKey);
+            }
+        });
+
+        async function processInput(input) {
+            const lower = input.toLowerCase();
+            if (lower.includes('time')) {
+                const now = new Date().toLocaleTimeString();
+                responseEl.textContent = now;
+                speak(now);
+                return;
+            }
+            if (lower.includes('date')) {
+                const today = new Date().toLocaleDateString();
+                responseEl.textContent = today;
+                speak(today);
+                return;
+            }
+
+            if (apiKey) {
+                statusEl.textContent = 'Thinking...';
+                try {
+                    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ contents: [{ parts: [{ text: input }] }] })
+                    });
+                    const data = await res.json();
+                    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || data?.error?.message || 'Empty response.';
+                    responseEl.textContent = text;
+                    statusEl.textContent = 'Online';
+                    speak(text);
+                } catch (e) {
+                    responseEl.textContent = `Request failed: ${e.message}`;
+                }
+            } else {
+                const fallback = 'Offline mode: ask time/date, or add an API key in Settings.';
+                responseEl.textContent = fallback;
+                speak(fallback);
+            }
+        }
+
+        function speak(text) {
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+                const utterance = new SpeechSynthesisUtterance(text);
+                window.speechSynthesis.speak(utterance);
+            }
+        }
+    </script>
+</body>
+</html>
